@@ -1,0 +1,913 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Usage Clock</title>
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<style>
+  :root { --bg: rgba(0,8,3,.9); --fg: #c8ffd9; --dim: #3f9a5c; --track: rgba(200,205,202,.42);
+          --ok: #00ff66; --warn: #e8ff3b; --bad: #ff3b3b;
+          --s: #eafff2; --w: #4fd8ff; } /* identity colours: --s = session, --w = week */
+  html, body { margin: 0; background: transparent; font-family: ui-monospace, "SF Mono", Menlo, monospace; color: var(--fg); user-select: none; }
+  /* The card is dragged by hand (see the drag handler) rather than with -webkit-app-region,
+     because drag regions swallow the scroll events used to swipe between skins. */
+  .card { margin: 6px; width: 198px; height: 156px; box-sizing: border-box; border-radius: 18px;
+          position: relative; overflow: hidden; border: 1px solid transparent;
+          transition: background .35s, border-color .35s, border-radius .35s; }
+  .card[data-skin=classic] { background: var(--bg); border-color: rgba(0,255,102,.3); box-shadow: inset 0 0 18px rgba(0,255,102,.10); --ink: #6fdc93; --card: var(--bg); }
+  .card[data-skin=halo]  { background: rgba(16,16,20,.9); border-color: rgba(255,255,255,.07); --ink: #f5f5f7; --card: #101014; }
+  .card[data-skin=paper] { background: #f2ede3; border-color: rgba(0,0,0,.1); border-radius: 10px; --ink: #1d1b18; --card: #f2ede3; }
+  .card[data-skin=swiss] { background: #e5322d; border-radius: 4px; --ink: #fff; --card: #e5322d; }
+  .card[data-skin=dots]  { background: #000; border-color: rgba(255,255,255,.07); --ink: #fff; --card: #000; }
+  .card[data-skin=moon]  { background: radial-gradient(ellipse at 30% 45%, #19223f, #070a16 75%); border-color: rgba(160,180,255,.1); --ink: #f4ecd8; --card: #0b1020; }
+  .card[data-skin=candle] { background: radial-gradient(circle at 25% 28%, #2a1a0e, #0e0a08 70%); border-color: rgba(255,180,90,.14); border-radius: 12px; --ink: #f6e6c8; --card: #120d0a; }
+  .card[data-skin=enso] { background: radial-gradient(ellipse at 40% 40%, #f7f1e6, #ebe2d1); border-color: rgba(0,0,0,.1); border-radius: 6px; --ink: #1b1b1b; --card: #f3ecdf; }
+  .card[data-skin=mecha] { background: #0a0806; border-color: rgba(255,140,26,.35); border-radius: 3px; --ink: #ff8c1a; --card: #0a0806; }
+  .card[data-skin=hourglass] { background: #17110c; border-color: rgba(233,184,114,.15); border-radius: 12px; --ink: #f3e3c3; --card: #17110c; }
+
+  .card::after { content: attr(data-name); position: absolute; top: 2px; left: 0; right: 0;
+                 text-align: center; font: 600 9px "Helvetica Neue", Arial, sans-serif;
+                 letter-spacing: .35em; color: var(--ink); opacity: .4;
+                 pointer-events: none; z-index: 4; transition: opacity .2s; }
+  .card:hover::after { opacity: 0; }
+
+  .stage { position: absolute; inset: 0; }
+  .skin { position: absolute; inset: 0; display: none; }
+  .skin.on { display: block; animation: skin-in .35s cubic-bezier(.2,.8,.2,1); }
+  @keyframes skin-in { from { opacity: 0; transform: translateX(var(--dx, 0)); } }
+  #sk-classic { padding-top: 6px; }
+  .skin svg text { font-variant-numeric: tabular-nums; }
+  .scan { position: absolute; inset: 0; pointer-events: none; z-index: 3;
+          background: repeating-linear-gradient(to bottom, rgba(0,0,0,.18) 0 1px, transparent 1px 3px),
+                      radial-gradient(ellipse at center, transparent 55%, rgba(0,0,0,.45) 100%); } /* scanlines + vignette */
+
+  .dial { position: relative; z-index: 2; width: 184px; height: 146px; margin: 0 auto; }
+  .dial svg { overflow: visible; position: absolute; inset: 0; }
+  .seg { fill: none; transition: stroke .4s; }
+  .needle, .marker { transform-origin: 92px 92px; }
+  .needle { transition: transform 1s cubic-bezier(.3,1.5,.5,1); }
+  .needle polygon { stroke: rgba(0,0,0,.85); stroke-width: 1.3; stroke-linejoin: round; transition: fill .4s; }
+  .marker { transition: transform 1s; visibility: hidden; }
+  .marker line { filter: drop-shadow(0 0 2px #fff) drop-shadow(0 0 4px #fff); }
+  .end { font: 700 9px ui-monospace, Menlo, monospace; fill: var(--dim); }
+  .ringlabel { font: 700 7px ui-monospace, Menlo, monospace; letter-spacing: .25em; white-space: pre; }
+  .timelabel { fill: #fff; filter: drop-shadow(0 0 2px #fff); }
+
+  /* Centre readouts: the two countdowns, each with a small name (above session, below week). */
+  .face { position: absolute; left: 0; right: 0; top: 55px; text-align: center; font-variant-numeric: tabular-nums; }
+  .cap { font-size: 7px; font-weight: 700; letter-spacing: .3em; line-height: 12px; opacity: .75; text-shadow: 0 0 4px currentColor; }
+  .time { font: 700 16px ui-monospace, "SF Mono", Menlo, monospace; line-height: 20px; white-space: nowrap;
+          -webkit-text-stroke: .8px currentColor; text-shadow: 0 0 2px currentColor, 0 0 7px currentColor; }
+  .s { color: var(--s); } .w { color: var(--w); }
+  .time.s { -webkit-text-fill-color: color-mix(in srgb, var(--s) 15%, transparent); }
+  .time.w { -webkit-text-fill-color: color-mix(in srgb, var(--w) 30%, transparent); }
+  .time.s.soon { color: var(--warn); -webkit-text-fill-color: color-mix(in srgb, var(--warn) 15%, transparent); }
+  .rule { width: 64px; height: 1px; margin: 3px auto; background: linear-gradient(90deg, transparent, rgba(0,255,102,.35), transparent); }
+
+  .dot { z-index: 4; position: absolute; top: 8px; right: 9px; width: 5px; height: 5px; border-radius: 50%;
+         background: var(--ok); box-shadow: 0 0 5px var(--ok); }
+  .dot.warn { background: var(--warn); box-shadow: 0 0 5px var(--warn); }
+  .btns { z-index: 4; position: absolute; top: 4px; right: 7px; display: none; gap: 4px;
+          background: var(--card); border-radius: 8px; }
+  .card:hover .btns { display: flex; }
+  .btns button { background: none; border: 0; color: var(--ink); opacity: .55; cursor: pointer; font-size: 12px; padding: 1px 3px; }
+  .btns button:hover { opacity: 1; }
+  .card:not([data-skin=classic]) input[type=color] { display: none; }
+
+  /* Skin pager (hover) and the name flashed on switching. */
+  .pager { z-index: 4; position: absolute; left: 0; right: 0; bottom: 5px; display: flex; justify-content: center; gap: 4px;
+           opacity: 0; transition: opacity .2s; }
+  .card:hover .pager { opacity: 1; }
+  .pager i { width: 4px; height: 4px; border-radius: 50%; background: var(--ink); opacity: .25; cursor: pointer; }
+  .pager i.on { opacity: .85; }
+  .toast { z-index: 4; position: absolute; left: 0; right: 0; bottom: 13px; text-align: center; pointer-events: none;
+           font: 600 6.5px -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .3em; text-transform: uppercase;
+           color: var(--ink); opacity: 0; }
+  .toast.show { animation: toast 1.4s ease forwards; }
+  @keyframes toast { 15%, 70% { opacity: .7; } 100% { opacity: 0; } }
+
+  /* Halo: two thin full circles, one big number. */
+  .halo text { text-anchor: middle; fill: #f5f5f7; font-family: -apple-system, "SF Pro Display", "Helvetica Neue", sans-serif; }
+  .h-track { fill: none; stroke: rgba(255,255,255,.08); }
+  .h-arc { fill: none; stroke-linecap: round; transition: stroke-dasharray .8s ease, stroke .4s; }
+  .h-pace { fill: #fff; stroke: #101014; stroke-width: 1.5; } .h-pace.w { fill: #9db8ff; }
+  .h-cap { font-size: 6px; font-weight: 500; letter-spacing: .32em; opacity: .38; }
+  .h-big { font-size: 40px; font-weight: 200; letter-spacing: -.02em; }
+  .h-pct { font-size: 12px; font-weight: 300; opacity: .55; }
+  .h-cd { font-size: 9.5px; letter-spacing: .08em; opacity: .6; }
+  .halo .h-wk { font-size: 6.5px; letter-spacing: .14em; fill: #9db8ff; opacity: .8; }
+
+  /* Paper: a barometer on cream stock, two fine needles. */
+  .paper text { fill: #1d1b18; font-family: "Iowan Old Style", "New York", Palatino, Georgia, serif; }
+  .paper .p-w { fill: #c8452a; }
+  .p-big { font-size: 22px; } .p-pct { font-size: 11px; }
+  .paper .p-cap { font: 600 5.6px -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .2em; opacity: .65; }
+  .p-needle, .p-mark { transform-origin: 98px 100px; transition: transform 1s cubic-bezier(.3,1.4,.5,1); }
+
+  /* Swiss: type first, two rules. */
+  .sw { padding: 12px 14px; color: #fff; font-family: "Helvetica Neue", Helvetica, Arial, sans-serif; font-variant-numeric: tabular-nums; }
+  .sw-row { display: flex; justify-content: space-between; font-size: 8.5px; font-weight: 700; padding-right: 8px; }
+  .sw-big { font-size: 74px; font-weight: 700; line-height: .82; letter-spacing: -.06em; margin: 6px 0 9px -4px; }
+  .sw-big span { font-size: 22px; letter-spacing: 0; vertical-align: top; margin-left: 4px; }
+  .sw-bar { position: relative; height: 3px; background: rgba(0,0,0,.2); }
+  .sw-bar.thin { height: 2px; margin-top: 5px; }
+  .sw-bar i { position: absolute; left: 0; top: 0; bottom: 0; background: #fff; transition: width .8s ease; }
+  .sw-bar b { position: absolute; top: -3px; bottom: -3px; width: 1.5px; background: #111; }
+  .sw-row.week { margin-top: 12px; padding-right: 0; }
+
+  /* Dots: an LED ring. */
+  .dots text { text-anchor: middle; fill: #fff; font-family: ui-monospace, "SF Mono", Menlo, monospace; }
+  .d-cap { font-size: 5.5px; letter-spacing: .35em; opacity: .4; }
+  .d-big { font-size: 25px; font-weight: 300; }
+  .d-cd { font-size: 8.5px; opacity: .65; }
+  .dots .d-wk { font-size: 6.2px; fill: #6ee7c8; opacity: .85; }
+
+  /* Moon: session as a big moon phase, week as a small one. */
+  .moon text { fill: #f4ecd8; font-family: "Iowan Old Style", "New York", Palatino, Georgia, serif; }
+  .m-big { font-size: 28px; } .m-pct { font-size: 13px; opacity: .6; }
+  .moon .m-cap { font: 600 5.6px -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .3em; opacity: .45; }
+  .m-it { font-size: 9px; font-style: italic; opacity: .8; }
+  .m-sm { font-size: 11px; }
+  .m-glow { filter: drop-shadow(0 0 7px rgba(255,240,200,.28)); }
+
+  /* Hourglass: the session as sand. */
+  .hg text { fill: #f3e3c3; font-family: "Iowan Old Style", "New York", Palatino, Georgia, serif; }
+  .hg-big { font-size: 26px; } .hg-pct { font-size: 12px; opacity: .6; }
+  .hg .hg-cap { font: 600 5.6px -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .3em; opacity: .45; }
+  .hg-it { font-size: 8.5px; font-style: italic; opacity: .8; }
+  .hg-sand { transition: y .8s ease, height .8s ease, fill .4s; }
+
+  /* Candle: the session burns down; the week is seven little candles. */
+  .cd text { fill: #f6e6c8; font-family: "Iowan Old Style", "New York", Palatino, Georgia, serif; }
+  .cd-big { font-size: 26px; } .cd-pct { font-size: 12px; opacity: .6; }
+  .cd .cd-cap { font: 600 5.6px -apple-system, "Helvetica Neue", sans-serif; letter-spacing: .3em; opacity: .45; }
+  .cd-it { font-size: 8.5px; font-style: italic; opacity: .8; }
+  .cd-move { transition: transform .8s ease; }
+  .cd-wax { transition: y .8s ease, height .8s ease; }
+  .cd-flame { transform-box: fill-box; transform-origin: 50% 100%; animation: flicker 2.6s ease-in-out infinite; }
+  .cd-flame.small { animation-duration: 1.9s; }
+  /* Enso: ink brush circle, sakura for the week. */
+  .en text { fill: #1b1b1b; font-family: "Hiragino Mincho ProN", "Yu Mincho", "Iowan Old Style", serif; }
+  .en-big { font-size: 26px; } .en-pct { font-size: 11px; opacity: .6; }
+  .en-sm { font-size: 7.5px; opacity: .75; }
+  .en-flower { transition: opacity .6s; }
+
+  /* Mecha: cockpit power readout. */
+  .mc text { fill: #ff8c1a; font-family: "Hiragino Mincho ProN", "Yu Mincho", serif; font-weight: 700; }
+  .mc .mc-en { font: 700 5.5px "Helvetica Neue", Arial, sans-serif; letter-spacing: .18em; }
+  .mc-on { fill: #ff8c1a; }
+  .mc.low text, .mc.low .mc-on { fill: #ff3030; }
+  .mc-blink { animation: blink 1s steps(2, jump-none) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  @keyframes flicker { 0%, 100% { transform: scale(1, 1); } 25% { transform: scale(.94, 1.07) skewX(-2deg); }
+                       55% { transform: scale(1.03, .95); } 80% { transform: scale(.97, 1.04) skewX(1.5deg); } }
+  /* Colour pickers for the two rings, shown as small swatches next to the buttons. */
+  .btns input[type=color] { width: 12px; height: 12px; margin: 3px 1px; padding: 0; border: 1px solid rgba(255,255,255,.4);
+                            border-radius: 50%; background: none; cursor: pointer; }
+  .btns input[type=color]::-webkit-color-swatch-wrapper { padding: 0; }
+  .btns input[type=color]::-webkit-color-swatch { border: 0; border-radius: 50%; }
+</style>
+</head>
+<body>
+<div class="card" id="card" data-skin="classic" data-name="">
+  <div class="dot" id="dot"></div>
+  <div class="btns"><input type="color" id="pickS" title="Session colour"><input type="color" id="pickW" title="Weekly colour"><button id="prev" title="Previous skin">‹</button><button id="next" title="Next skin">›</button><button id="m" title="Choose clocks">☰</button><button id="r" title="Refresh">↻</button><button id="q" title="Quit">✕</button></div>
+  <div class="pager" id="pager"></div>
+  <div class="toast" id="toast"></div>
+  <div class="stage" id="stage">
+  <div class="skin on" id="sk-classic">
+  <div class="scan"></div>
+  <div class="dial" id="dial">
+    <svg width="184" height="146" id="svg">
+      <defs>
+        <radialGradient id="faceGrad" cx="50%" cy="40%" r="60%">
+          <stop offset="0%" stop-color="#03140a"/><stop offset="80%" stop-color="#010603"/><stop offset="100%" stop-color="#000"/>
+        </radialGradient>
+      </defs>
+      <circle cx="92" cy="92" r="55" fill="url(#faceGrad)" stroke="rgba(0,255,102,.2)" stroke-width="1"/>
+      <g id="segsS"></g><g id="segsW"></g><g id="ends"></g>
+      <g class="marker" id="markS"></g><g class="marker" id="markW"></g>
+      <g class="needle" id="nameS"></g><g class="needle" id="nameW"></g>
+      <g class="needle" id="numS" style="visibility: hidden"></g><g class="needle" id="numW" style="visibility: hidden"></g>
+      <g class="needle" id="timeS" style="visibility: hidden"></g><g class="needle" id="timeW" style="visibility: hidden"></g><g class="needle" id="needleW"></g><g class="needle" id="needleS"></g>
+    </svg>
+    <div class="face">
+      <div class="cap s">SESSION</div>
+      <div class="time s" id="count">-:--:--</div>
+      <div class="rule"></div>
+      <div class="time w" id="wcount"></div>
+      <div class="cap w">WEEKLY</div>
+    </div>
+  </div>
+  </div>
+  <div class="skin" id="sk-halo"></div>
+  <div class="skin" id="sk-paper"></div>
+  <div class="skin" id="sk-swiss"></div>
+  <div class="skin" id="sk-dots"></div>
+  <div class="skin" id="sk-moon"></div>
+  <div class="skin" id="sk-hourglass"></div>
+  <div class="skin" id="sk-candle"></div>
+  <div class="skin" id="sk-enso"></div>
+  <div class="skin" id="sk-mecha"></div>
+  </div>
+</div>
+<script>
+  const SESSION_MS = 5 * 3600e3, WEEK_MS = 7 * 24 * 3600e3;
+  // Which provider this card shows (card.html?p=claude|codex|antigravity); settings are kept per provider.
+  const PROVIDER = window.clock.provider || "claude", KEY = PROVIDER + ":";
+  const NAME = { claude: "Claude", codex: "Codex", antigravity: "Antigravity" }[PROVIDER] ?? PROVIDER;
+  document.getElementById("card").dataset.name = NAME.toUpperCase();
+  const PACES = {
+    early: { text: "just started", color: "var(--ok)" },
+    even:  { text: "on pace",      color: "var(--ok)" },
+    fast:  { text: "a bit fast",   color: "var(--warn)" },
+    panic: { text: "way too fast", color: "var(--bad)" },
+    dead:  { text: "limit hit",    color: "var(--bad)" },
+  };
+  let data = null, st = null;
+  const $ = (id) => document.getElementById(id);
+
+  // Dual gauge: 240° sweep opening at the bottom, 0% (E) at lower-left, 100% (F) at lower-right.
+  // Outer ring = session (white outline), inner ring = week (violet outline).
+  // Everything (segments, outlines, arrows, ticks) is derived from these numbers.
+  const CX = 92, CY = 92, START = 150, SWEEP = 240;
+  const RINGS = {
+    S: { r: 77, w: 8, n: 32, color: "var(--s)", arrow: [70.5, 87, 6.5] },  // arrow: [tip r, base r, half-width]
+    W: { r: 61, w: 8, n: 26, color: "var(--w)", arrow: [54.5, 70, 6] },
+  };
+  const deg = (pct) => START + SWEEP * pct / 100;
+  // Curved text along each ring, on one circle per ring (outside the session band, inside the weekly one):
+  // the % left at the arrow, the white tick's time-left % at the tick, and the ring's name wherever it fits
+  // nearest the arrow's number. Everything stays inside the ring's zone (degrees): WEEKLY on the top arc,
+  // clear of the countdowns; SESSION almost all the way round, short of the E / F letters.
+  // `r` and `cw` (char width) are set when the text is drawn.
+  const TAGS = { S: { name: "SESSION", zone: [158, 382] }, W: { name: "WEEKLY", zone: [152, 388] } };
+  const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+  // Rotate an element, rounded to 0.5° and only when that changes. The pace ticks creep a hair every
+  // second, and each new value would start a fresh 1s transform transition, so the gauge would animate
+  // (and repaint its glow filters) at full frame rate forever. Rounded, they step every half a minute or so.
+  const rot = (el, d) => {
+    const t = `rotate(${Math.round(d * 2) / 2}deg)`;
+    if (el.style.transform !== t) el.style.transform = t;
+  };
+  function placeTags(k, arrowDeg, tickDeg, leftPct, timePct) {
+    const { name, zone: [z0, z1], r, cw } = TAGS[k], span = (chars) => chars * cw / r * 180 / Math.PI, gap = span(.6);
+    const num = `${Math.round(leftPct)}%`, time = `${Math.round(timePct)}%`;
+    const wNum = span(num.length), wTime = span(time.length), wName = span(name.length);
+    let n = clamp(arrowDeg, z0 + wNum / 2, z1 - wNum / 2), t = clamp(tickDeg, z0 + wTime / 2, z1 - wTime / 2);
+    // Numbers too close: spread them apart around their midpoint, then shift both back inside the zone.
+    const sep = (wNum + wTime) / 2 + gap;
+    if (Math.abs(n - t) < sep) {
+      const mid = (n + t) / 2, dir = n <= t ? 1 : -1;
+      n = mid - dir * sep / 2; t = mid + dir * sep / 2;
+      const lo = Math.min(n - wNum / 2, t - wTime / 2), hi = Math.max(n + wNum / 2, t + wTime / 2);
+      const shift = lo < z0 ? z0 - lo : hi > z1 ? z1 - hi : 0;
+      n += shift; t += shift;
+    }
+    // Name: in the free stretch of the zone that lets it sit closest to the arrow's number. If none fits,
+    // WEEKLY drops to the bottom of the dial (under the countdowns); SESSION is just hidden.
+    const taken = [[n - wNum / 2, n + wNum / 2], [t - wTime / 2, t + wTime / 2]].sort((a, b) => a[0] - b[0]);
+    const free = [[z0, taken[0][0] - gap], [taken[0][1] + gap, taken[1][0] - gap], [taken[1][1] + gap, z1]];
+    let best = null;
+    for (const [lo, hi] of free) {
+      if (hi - lo < wName) continue;
+      const c = clamp(n, lo + wName / 2, hi - wName / 2);
+      if (best === null || Math.abs(c - n) < Math.abs(best - n)) best = c;
+    }
+    const set = (id, text, at, fill) => {
+      const tp = $(id + "Text" + k).firstChild;
+      if (tp.textContent !== text) tp.textContent = text;
+      if (fill) tp.style.fill = fill;
+      if (at !== null) rot($(id + k), at);
+      $(id + k).style.visibility = at === null ? "hidden" : "visible";
+    };
+    set("num", num, n, levelColor(leftPct / 100));
+    set("time", time, t);
+    set("name", name, best);
+    if (k === "W") $("nameWBottom").style.visibility = best === null ? "visible" : "hidden";
+  }
+  // Fuel-gauge colouring by position: red low end, yellow middle, green high.
+  const levelColor = (f) => f < .2 ? "var(--bad)" : f < .45 ? "var(--warn)" : "var(--ok)";
+
+  (() => {
+    const NS = "http://www.w3.org/2000/svg";
+    const pt = (r, d) => [CX + r * Math.cos(d * Math.PI / 180), CY + r * Math.sin(d * Math.PI / 180)].map((n) => +n.toFixed(2));
+    const make = (tag, attrs, parent) => {
+      const el = document.createElementNS(NS, tag);
+      for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, v);
+      parent.appendChild(el);
+      return el;
+    };
+    for (const [k, { r, w, n, color, arrow }] of Object.entries(RINGS)) {
+      const step = SWEEP / n, g = $("segs" + k);
+      for (let i = 0; i < n; i++) {
+        const [x0, y0] = pt(r, START + i * step + .9), [x1, y1] = pt(r, START + (i + 1) * step - .9);
+        make("path", { d: `M${x0},${y0} A${r},${r} 0 0 1 ${x1},${y1}`, class: "seg",
+                       style: `stroke: var(--track); stroke-width: ${w}` }, g);
+      }
+      // Thin outline around the whole band, in the ring's identity colour.
+      const ro = r + w / 2 + 1.2, ri = r - w / 2 - 1.2, END = START + SWEEP;
+      const [ox0, oy0] = pt(ro, START), [ox1, oy1] = pt(ro, END), [ix1, iy1] = pt(ri, END), [ix0, iy0] = pt(ri, START);
+      make("path", { d: `M${ox0},${oy0} A${ro},${ro} 0 1 1 ${ox1},${oy1} L${ix1},${iy1} A${ri},${ri} 0 1 0 ${ix0},${iy0} Z`,
+                     fill: "none", stroke: color, "stroke-width": k === "W" ? 1.2 : .9, "stroke-linejoin": "round", opacity: k === "W" ? 1 : .75,
+                   }, g);
+      // Even-pace tick across the band, and the arrowhead pointing in at the actual level (both drawn at 0°, then rotated).
+      make("line", { x1: CX + ri - 1, y1: CY, x2: CX + ro + 1, y2: CY, stroke: "#fff", "stroke-width": 2.4, "stroke-linecap": "round" }, $("mark" + k));
+      const [tip, base, hw] = arrow;
+      make("polygon", { points: `${CX + tip},${CY} ${CX + base},${CY - hw} ${CX + base},${CY + hw}` }, $("needle" + k));
+      $("needle" + k).style.transform = `rotate(${START}deg)`;
+    }
+    // Curved ring text (see placeTags), drawn around 0° in groups that placeTags rotates into place.
+    for (const [k, r] of [["S", RINGS.S.arrow[1] + 2], ["W", RINGS.W.r - RINGS.W.w / 2 - 9.5]]) {
+      const [x0, y0] = pt(r, -70), [x1, y1] = pt(r, 70), { name } = TAGS[k];
+      make("path", { id: "lbl" + k, d: `M${x0},${y0} A${r},${r} 0 0 1 ${x1},${y1}`, fill: "none" }, $("name" + k));
+      for (const [id, cls] of [["name", "ringlabel"], ["num", "ringlabel"], ["time", "ringlabel timelabel"]]) {
+        const t = make("text", { id: id + "Text" + k, class: cls, fill: RINGS[k].color, "text-anchor": "middle" }, $(id + k));
+        make("textPath", { href: "#lbl" + k, startOffset: "50%" }, t);
+      }
+      $("nameText" + k).firstChild.textContent = name;
+      Object.assign(TAGS[k], { r, cw: $("nameText" + k).getComputedTextLength() / name.length });
+      $("name" + k).style.transform = `rotate(${TAGS[k].zone[0] + TAGS[k].cw * name.length / r * 90 / Math.PI}deg)`;
+    }
+    make("text", { id: "nameWBottom", x: CX + 1, y: CY + 49, class: "ringlabel", fill: RINGS.W.color, "text-anchor": "middle",
+                   style: "visibility: hidden" }, $("ends")).textContent = TAGS.W.name;
+    // E / F at the ends of the sweep, like a fuel gauge.
+    const [ex, ey] = pt(RINGS.S.r, START), [fx, fy] = pt(RINGS.S.r, START + SWEEP);
+    make("text", { x: ex + 2, y: ey + 15, "text-anchor": "middle", class: "end" }, $("ends")).textContent = "E";
+    make("text", { x: fx - 2, y: fy + 15, "text-anchor": "middle", class: "end" }, $("ends")).textContent = "F";
+  })();
+
+  // Light segments for % left, swing the arrow (coloured by pace), place the even-pace tick (= % of time left).
+  function setDial(k, leftPct, elapsed) {
+    const { n } = RINGS[k];
+    $("segs" + k).querySelectorAll(".seg").forEach((el, i) => {
+      const on = (i + .5) / n * 100 < leftPct;
+      el.classList.toggle("on", on);
+      el.style.stroke = el.style.color = on ? levelColor((i + .5) / n) : "var(--track)";
+    });
+    rot($("needle" + k), deg(leftPct));
+    placeTags(k, deg(leftPct), deg(100 - elapsed), leftPct, 100 - elapsed);
+    // Only touch the arrow when its colour changes; re-setting the filter every tick forces costly repaints.
+    // Arrows match the segment they point at: green plenty left, yellow middle, red low.
+    const arrow = $("needle" + k).querySelector("polygon"), c = levelColor(leftPct / 100);
+    if (arrow.dataset.c !== c) {
+      arrow.dataset.c = c;
+      arrow.style.fill = c;
+      arrow.style.filter = `drop-shadow(0 0 4px ${c})`;
+    }
+    rot($("mark" + k), deg(100 - elapsed));
+    $("mark" + k).style.visibility = "visible";
+  }
+
+  function dur(ms) {
+    const m = Math.max(0, Math.round(ms / 60e3)), d = Math.floor(m / 1440), h = Math.floor(m % 1440 / 60);
+    return d ? `${d}d ${h}h` : h ? `${h}h ${String(m % 60).padStart(2, "0")}m` : `${m}m`;
+  }
+
+  function hms(ms) {
+    const s = Math.max(0, Math.floor(ms / 1000)), d = Math.floor(s / 86400);
+    const parts = [Math.floor(s % 86400 / 3600), Math.floor(s % 3600 / 60), s % 60];
+    if (!d && parts[0] === 0) parts.shift(); // drop leading "00:" hours
+    const t = parts.map((n, i) => (i ? String(n).padStart(2, "0") : n)).join(":");
+    return d ? `${d}d ${t}` : t;
+  }
+
+  // Compare % used against % of the window that has elapsed.
+  function pace(win, windowMs) {
+    const now = Date.now(), resetAt = new Date(win.resets_at).getTime();
+    const left = resetAt - now;
+    const elapsed = Math.min(1, Math.max(0, 1 - left / windowMs)) * 100;
+    const used = win.utilization;
+    let kind = "even";
+    if (used >= 100) kind = "dead";
+    else if (elapsed < 3 && used < 5) kind = "early";
+    else if (used > elapsed + 15 && used > elapsed * 1.5) kind = "panic";
+    else if (used > elapsed + 5 && used > elapsed * 1.15) kind = "fast";
+
+    // Project forward at the current rate.
+    const rate = elapsed > 0 ? used / (windowMs * elapsed / 100) : 0; // % per ms
+    let note;
+    if (used >= 100) note = "limit reached";
+    else if ((kind === "fast" || kind === "panic") && rate > 0 && (100 - used) / rate < left) note = `runs out in ${dur((100 - used) / rate)}`;
+    else note = `${Math.round(used)}% used · ${Math.round(elapsed)}% of time gone`;
+    return { kind, elapsed, used, left, note };
+  }
+
+  // Everything a skin needs per window: pace() plus % left and the even-pace % (time left). null = no window.
+  function model() {
+    const mk = (win, ms) => {
+      if (!win) return null;
+      // No reset time means no session is running (idle since the last one ended): treat it like
+      // an expired one below rather than blanking the clock.
+      if (!win.resets_at && ms !== SESSION_MS) return null;
+      // If the reset time has passed but we haven't fetched since (asleep, offline, rate limited),
+      // the old numbers are wrong: that window is over, so the allowance is full again.
+      // The week runs on a fixed schedule, so roll it forward. A new session only starts
+      // when you next use Claude, so show it full with the whole 5h ahead.
+      let reset = win.resets_at ? new Date(win.resets_at).getTime() : 0;
+      if (reset <= Date.now()) {
+        if (ms === WEEK_MS) while (reset <= Date.now()) reset += WEEK_MS;
+        else reset = Date.now() + ms;
+        win = { ...win, utilization: 0, resets_at: new Date(reset).toISOString() };
+      }
+      const p = pace(win, win.window_minutes ? win.window_minutes * 60e3 : ms);
+      return { ...p, leftPct: Math.max(0, 100 - p.used), timePct: 100 - p.elapsed, resetsAt: win.resets_at };
+    };
+    return { s: mk(data.session, SESSION_MS), w: mk(data.weekly, WEEK_MS) };
+  }
+
+  function render() {
+    if (!data) return;
+    const m = model(), { s, w } = m, tip = [];
+    SKINS[skin].render(m);
+    tip.push(s ? `5H SESSION: ${Math.round(s.leftPct)}% left · ${PACES[s.kind].text} · ${s.note}` : "5H SESSION: no active session");
+    if (w) tip.push(`WEEK: ${Math.round(w.leftPct)}% left · ${PACES[w.kind].text} · ${w.note}\nWeek resets ` +
+      new Date(w.resetsAt).toLocaleString(undefined, { weekday: "short", hour: "numeric", minute: "2-digit" }));
+    for (const line of data.detail ?? []) tip.push(line);
+    tip.push(SKINS[skin].legend || "Marks = where an even pace would put you");
+    tip.push("Swipe to change skin · right-click to choose clocks");
+    const t = tip.join("\n");
+    if ($("stage").title !== t) $("stage").title = t;
+  }
+
+  // ---- Skins ----------------------------------------------------------------------------------
+  const NS = "http://www.w3.org/2000/svg";
+  const txt = (node, s) => { if (node.textContent !== s) node.textContent = s; };
+  const polar = (cx, cy, r, d) => [cx + r * Math.cos(d * Math.PI / 180), cy + r * Math.sin(d * Math.PI / 180)];
+  const svgEl = (tag, attrs, parent) => {
+    const e = document.createElementNS(NS, tag);
+    for (const [k, v] of Object.entries(attrs)) e.setAttribute(k, v);
+    parent.appendChild(e);
+    return e;
+  };
+  const pct = (p) => p ? String(Math.round(p.leftPct)) : "--";
+  const sessCd = (s) => s ? hms(s.left) : "-:--:--";
+  const weekStr = (w) => w ? `${Math.round(w.leftPct)}% · ${dur(w.left)}` : "—";
+  const show = (node, on) => { node.style.visibility = on ? "visible" : "hidden"; };
+
+  function renderClassic({ s, w }) {
+    if (s) {
+      setDial("S", s.leftPct, s.elapsed);
+      $("count").textContent = hms(s.left);
+      $("count").classList.toggle("soon", s.left < 15 * 60e3);
+    } else {
+      $("count").textContent = "-:--:--";
+      $("markS").style.visibility = "hidden";
+      $("timeS").style.visibility = $("numS").style.visibility = "hidden";
+    }
+    if (w) {
+      setDial("W", w.leftPct, w.elapsed);
+      // Days away: "3d 4:47" (no seconds). Under a day: full ticking countdown.
+      $("wcount").textContent = w.left >= 86400e3 ? hms(w.left).replace(/:\d\d$/, "") : hms(w.left);
+    }
+  }
+
+  const SKINS = [
+    { id: "classic", name: "Fuel gauge", build() {}, render: renderClassic,
+      legend: "Outer ring = session, inner = week · arrows = % left · white ticks = even pace" },
+
+    { id: "halo", name: "Halo", legend: "Outer circle = session, inner = week · dots = even pace",
+      build(root) {
+        root.innerHTML = `<svg width="196" height="154" class="halo">
+          <circle class="h-track" cx="98" cy="77" r="66" stroke-width="2.5"/>
+          <circle class="h-arc" id="hS" cx="98" cy="77" r="66" stroke-width="2.5" pathLength="100" transform="rotate(-90 98 77)"/>
+          <circle class="h-track" cx="98" cy="77" r="59.5" stroke-width="1.2"/>
+          <circle class="h-arc" id="hW" cx="98" cy="77" r="59.5" stroke-width="1.2" pathLength="100" transform="rotate(-90 98 77)"/>
+          <circle class="h-pace" id="hPS" r="2.2"/><circle class="h-pace w" id="hPW" r="1.6"/>
+          <text class="h-cap" x="99" y="53">SESSION</text>
+          <text class="h-big" x="98" y="89"><tspan id="hN">--</tspan><tspan class="h-pct" dx="1.5" dy="-16">%</tspan></text>
+          <text class="h-cd" x="98" y="104" id="hC"></text>
+          <text class="h-wk" x="98" y="117" id="hWk"></text></svg>`;
+      },
+      render({ s, w }) {
+        for (const [k, p, r, base] of [["S", s, 66, "#f5f5f7"], ["W", w, 59.5, "#9db8ff"]]) {
+          const arc = $("h" + k), left = p?.leftPct ?? 0;
+          arc.style.strokeDasharray = `${left} 100`;
+          arc.style.opacity = left > .5 ? 1 : 0;
+          arc.style.stroke = left < 20 ? "#ff8a5c" : base;
+          show($("hP" + k), !!p);
+          if (p) { const [x, y] = polar(98, 77, r, -90 + 3.6 * p.timePct); $("hP" + k).setAttribute("cx", x); $("hP" + k).setAttribute("cy", y); }
+        }
+        txt($("hN"), pct(s)); txt($("hC"), sessCd(s)); txt($("hWk"), "WEEK " + weekStr(w));
+      } },
+
+    { id: "paper", name: "Paper", legend: "Black needle = session, red = week · little triangles = even pace",
+      build(root) {
+        const CX = 98, CY = 100, R = 74;
+        root.innerHTML = `<svg width="196" height="154" class="paper"><g id="pTicks"></g><g id="pDial"></g>
+          <text class="p-big" x="22" y="127"><tspan id="pN">--</tspan><tspan class="p-pct">%</tspan></text>
+          <text class="p-cap" x="22" y="139" id="pC"></text>
+          <text class="p-big p-w" x="174" y="127" text-anchor="end" id="pW">--</text>
+          <text class="p-cap p-w" x="174" y="139" text-anchor="end" id="pWC"></text></svg>`;
+        const g = $("pTicks"), [ax, ay] = polar(CX, CY, R, 180), [bx, by] = polar(CX, CY, R, 360);
+        svgEl("path", { d: `M${ax},${ay} A${R},${R} 0 0 1 ${bx},${by}`, fill: "none", stroke: "#1d1b18", "stroke-width": .6 }, g);
+        for (let i = 0; i <= 20; i++) {
+          const long = i % 10 === 0, [x0, y0] = polar(CX, CY, R, 180 + 9 * i), [x1, y1] = polar(CX, CY, R - (long ? 8 : 4.5), 180 + 9 * i);
+          svgEl("line", { x1: x0, y1: y0, x2: x1, y2: y1, stroke: "#1d1b18", "stroke-width": long ? 1 : .55 }, g);
+        }
+        const d = $("pDial");
+        for (const [id, color, len, tail] of [["pNW", "#c8452a", 50, 6], ["pNS", "#1d1b18", 64, 9]]) {
+          const n = svgEl("g", { id, class: "p-needle" }, d);
+          svgEl("line", { x1: CX - tail, y1: CY, x2: CX + len, y2: CY, stroke: color, "stroke-width": 1.1, "stroke-linecap": "round" }, n);
+        }
+        for (const [id, color] of [["pMS", "#1d1b18"], ["pMW", "#c8452a"]]) {
+          const mk = svgEl("g", { id, class: "p-mark" }, d);
+          svgEl("polygon", { points: `${CX + R + 2},${CY} ${CX + R + 7},${CY - 2.4} ${CX + R + 7},${CY + 2.4}`, fill: color }, mk);
+        }
+        svgEl("circle", { cx: CX, cy: CY, r: 3.2, fill: "#1d1b18" }, d);
+        svgEl("circle", { cx: CX, cy: CY, r: 1.1, fill: "#f2ede3" }, d);
+      },
+      render({ s, w }) {
+        for (const [k, p] of [["S", s], ["W", w]]) {
+          rot($("pN" + k), 180 + 1.8 * (p?.leftPct ?? 0));
+          show($("pM" + k), !!p);
+          if (p) rot($("pM" + k), 180 + 1.8 * p.timePct);
+        }
+        txt($("pN"), pct(s)); txt($("pC"), "SESSION · " + sessCd(s));
+        $("pN").parentNode.style.fill = s && s.leftPct < 20 ? "#c8452a" : "";
+        txt($("pW"), w ? `${Math.round(w.leftPct)}%` : "--"); txt($("pWC"), "WEEK · " + (w ? dur(w.left) : "—"));
+      } },
+
+    { id: "swiss", name: "Swiss", legend: "Top rule = session, bottom = week · black ticks = even pace",
+      build(root) {
+        root.innerHTML = `<div class="sw">
+          <div class="sw-row"><span>Session</span><span id="swC"></span></div>
+          <div class="sw-big"><b id="swN" style="font-weight:inherit">--</b><span>%</span></div>
+          <div class="sw-bar"><i id="swBS"></i><b id="swPS"></b></div>
+          <div class="sw-row week"><span>Week</span><span id="swW"></span></div>
+          <div class="sw-bar thin"><i id="swBW"></i><b id="swPW"></b></div></div>`;
+      },
+      render({ s, w }) {
+        for (const [k, p] of [["S", s], ["W", w]]) {
+          $("swB" + k).style.width = `${p?.leftPct ?? 0}%`;
+          show($("swP" + k), !!p);
+          if (p) $("swP" + k).style.left = `calc(${p.timePct}% - .75px)`;
+        }
+        txt($("swN"), pct(s)); txt($("swC"), sessCd(s)); txt($("swW"), weekStr(w));
+      } },
+
+    { id: "dots", name: "Dots", legend: "Outer dots = session, inner = week · red dot = even pace",
+      build(root) {
+        root.innerHTML = `<svg width="196" height="154" class="dots"><g id="dS"></g><g id="dW"></g>
+          <text class="d-cap" x="99" y="55">SESSION</text>
+          <text class="d-big" x="98" y="86" id="dN"></text>
+          <text class="d-cd" x="98" y="101" id="dC"></text>
+          <text class="d-wk" x="98" y="114" id="dWk"></text></svg>`;
+        this.rings = [["S", 48, 66, 1.9], ["W", 36, 56.5, 1.35]].map(([k, n, r, size]) =>
+          ({ k, dots: Array.from({ length: n }, (_, i) => {
+            const [x, y] = polar(98, 77, r, -90 + 360 * i / n);
+            return svgEl("circle", { cx: x, cy: y, r: size }, $("d" + k));
+          }) }));
+      },
+      render({ s, w }) {
+        for (const { k, dots } of this.rings) {
+          const p = k === "S" ? s : w, n = dots.length, lit = p ? Math.round(p.leftPct / 100 * n) : 0;
+          const paceAt = p ? Math.min(n - 1, Math.floor(p.timePct / 100 * n)) : -1, on = k === "S" ? "#fff" : "#6ee7c8";
+          dots.forEach((d, i) => {
+            const c = i === paceAt ? "#ff4d4d" : i < lit ? on : "rgba(255,255,255,.1)";
+            if (d.dataset.c !== c) { d.dataset.c = c; d.setAttribute("fill", c); }
+          });
+        }
+        txt($("dN"), pct(s) + "%"); txt($("dC"), sessCd(s)); txt($("dWk"), "WK " + weekStr(w));
+      } },
+
+    { id: "moon", name: "Moon", legend: "Big moon = session, small = week · the lit part is what's left",
+      build(root) {
+        // Deterministic star field.
+        let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+        const stars = Array.from({ length: 26 }, () =>
+          `<circle cx="${(rnd() * 196).toFixed(1)}" cy="${(rnd() * 154).toFixed(1)}" r="${(.3 + rnd() * .6).toFixed(2)}" fill="#fff" opacity="${(.2 + rnd() * .5).toFixed(2)}"/>`).join("");
+        const maria = [[48, 62, 11], [72, 70, 8], [58, 93, 13], [81, 92, 6], [39, 83, 5], [66, 50, 4]]
+          .map(([x, y, r]) => `<circle cx="${x}" cy="${y}" r="${r}" fill="rgba(110,100,80,.17)"/>`).join("");
+        root.innerHTML = `<svg width="196" height="154" class="moon">
+          <defs><radialGradient id="mSurf" cx="40%" cy="35%" r="70%"><stop offset="0" stop-color="#fffaf0"/><stop offset="1" stop-color="#cdc2a8"/></radialGradient>
+            <clipPath id="mClipS"><path id="mLitS"/></clipPath><clipPath id="mClipW"><path id="mLitW"/></clipPath></defs>
+          <g>${stars}</g>
+          <circle cx="62" cy="77" r="46" fill="#141a2e" stroke="rgba(255,255,255,.07)"/>
+          <g class="m-glow"><g clip-path="url(#mClipS)"><circle cx="62" cy="77" r="46" fill="url(#mSurf)"/>${maria}</g></g>
+          <circle cx="127" cy="117" r="9" fill="#141a2e" stroke="rgba(255,255,255,.08)"/>
+          <g class="m-glow"><g clip-path="url(#mClipW)"><circle cx="127" cy="117" r="9" fill="url(#mSurf)"/></g></g>
+          <text class="m-big" x="118" y="58"><tspan id="mN">--</tspan><tspan class="m-pct">%</tspan></text>
+          <text class="m-cap" x="119" y="70">SESSION LIGHT</text>
+          <text class="m-it" x="118" y="86" id="mC"></text>
+          <text class="m-sm" x="142" y="116" id="mW">--</text>
+          <text class="m-cap" x="142" y="126" id="mWC" style="letter-spacing:.15em"></text></svg>`;
+      },
+      // Lit region for an illuminated fraction f: the right half plus (or minus) a half-ellipse terminator.
+      phase(cx, cy, r, f) {
+        const rx = r * Math.abs(1 - 2 * f), sweep = f > .5 ? 1 : 0;
+        return `M${cx},${cy - r} A${r},${r} 0 0 1 ${cx},${cy + r} A${rx},${r} 0 0 ${sweep} ${cx},${cy - r} Z`;
+      },
+      render({ s, w }) {
+        $("mLitS").setAttribute("d", this.phase(62, 77, 46, (s?.leftPct ?? 0) / 100));
+        $("mLitW").setAttribute("d", this.phase(127, 117, 9, (w?.leftPct ?? 0) / 100));
+        txt($("mN"), pct(s)); txt($("mC"), s ? `full again in ${hms(s.left)}` : "no session");
+        txt($("mW"), w ? `${Math.round(w.leftPct)}%` : "--"); txt($("mWC"), "WEEK · " + (w ? dur(w.left) : "—"));
+      } },
+
+    { id: "hourglass", name: "Hourglass", legend: "Sand = session left · the notch on the glass = even pace",
+      build(root) {
+        root.innerHTML = `<svg width="196" height="154" class="hg">
+          <defs><clipPath id="hgTop"><path d="M22,16 L82,16 Q82,50 55,74 L49,74 Q22,50 22,16 Z"/></clipPath>
+            <clipPath id="hgBot"><path d="M49,80 L55,80 Q82,104 82,138 L22,138 Q22,104 49,80 Z"/></clipPath></defs>
+          <rect class="hg-sand" id="hgT" x="20" width="64" clip-path="url(#hgTop)"/>
+          <rect class="hg-sand" id="hgB" x="20" width="64" clip-path="url(#hgBot)"/>
+          <line id="hgStream" x1="52" x2="52" y1="74" stroke-width="1" stroke-dasharray="1.5 1.5"/>
+          <path d="M22,16 L82,16 Q82,50 55,74 L55,80 Q82,104 82,138 L22,138 Q22,104 49,80 L49,74 Q22,50 22,16 Z"
+                fill="rgba(255,240,220,.04)" stroke="rgba(255,240,220,.38)" stroke-width="1"/>
+          <path d="M28,22 Q30,44 44,62" fill="none" stroke="rgba(255,255,255,.12)" stroke-width="1.4" stroke-linecap="round"/>
+          <rect x="14" y="9" width="76" height="7" rx="2" fill="#5a3d26"/><rect x="14" y="138" width="76" height="7" rx="2" fill="#5a3d26"/>
+          <line x1="17" y1="16" x2="17" y2="138" stroke="#5a3d26" stroke-width="2"/><line x1="87" y1="16" x2="87" y2="138" stroke="#5a3d26" stroke-width="2"/>
+          <line id="hgPace" stroke="#f3e3c3" stroke-width="1.4" stroke-linecap="round"/>
+          <text class="hg-big" x="104" y="52"><tspan id="hgN">--</tspan><tspan class="hg-pct">%</tspan></text>
+          <text class="hg-cap" x="105" y="63">SESSION SAND</text>
+          <text class="hg-it" x="104" y="78" id="hgC"></text>
+          <text class="hg-cap" x="105" y="102">WEEK</text>
+          <rect x="104" y="108" width="78" height="2" fill="rgba(243,227,195,.15)"/>
+          <rect class="hg-sand" id="hgW" x="104" y="108" height="2" fill="#f3e3c3"/>
+          <rect id="hgWP" y="105.5" width="1.2" height="7" fill="#e3b46b"/>
+          <text class="hg-it" x="104" y="123" id="hgWT" style="font-style:normal"></text></svg>`;
+      },
+      render({ s, w }) {
+        // Each bulb is roughly a cone, so sand height goes with the square root of the volume.
+        const f = (s?.leftPct ?? 0) / 100, r = Math.sqrt(f), sand = s && s.leftPct < 20 ? "#e07a5f" : "#e3b46b";
+        const top = 74 - 58 * r, bot = 138 - 58 * (1 - r);
+        for (const [id, y, h] of [["hgT", top, 74 - top + 1], ["hgB", bot, 138 - bot]]) {
+          $(id).setAttribute("y", y); $(id).setAttribute("height", Math.max(0, h)); $(id).setAttribute("fill", sand);
+        }
+        const st = $("hgStream");
+        st.setAttribute("y2", bot); st.setAttribute("stroke", sand); show(st, f > 0 && f < 1);
+        show($("hgPace"), !!s);
+        if (s) {
+          const y = 74 - 58 * Math.sqrt(s.timePct / 100);
+          for (const [a, v] of Object.entries({ x1: 84.5, x2: 90.5, y1: y, y2: y })) $("hgPace").setAttribute(a, v);
+        }
+        $("hgW").setAttribute("width", 78 * (w?.leftPct ?? 0) / 100);
+        show($("hgWP"), !!w);
+        if (w) $("hgWP").setAttribute("x", 104 + 78 * w.timePct / 100 - .6);
+        txt($("hgN"), pct(s)); txt($("hgC"), s ? `turns over in ${hms(s.left)}` : "no session");
+        txt($("hgWT"), weekStr(w));
+      } },
+
+    { id: "candle", name: "Candle", legend: "Candle = session left · notch = even pace · little candles = week",
+      build(root) {
+        const minis = Array.from({ length: 7 }, (_, i) => {
+          const x = 106 + i * 11;
+          return `<g id="cm${i}"><rect class="cd-wax" x="${x}" width="5" fill="url(#cWax)"/>
+            <line class="cd-wick" x1="${x + 2.5}" x2="${x + 2.5}" stroke="#2a1f18" stroke-width=".8"/>
+            <path class="cd-flame small" fill="#ffb347" d="M${x + 2.5},-7 C${x + 4},-4.5 ${x + 4.6},-3 ${x + 4.6},-2 A2.1,2.1 0 0 1 ${x + .4},-2 C${x + .4},-3 ${x + 1},-4.5 ${x + 2.5},-7 Z"/></g>`;
+        }).join("");
+        root.innerHTML = `<svg width="196" height="154" class="cd">
+          <defs><linearGradient id="cWax" x1="0" x2="1"><stop offset="0" stop-color="#d9c7a6"/><stop offset=".45" stop-color="#fbf3e2"/><stop offset="1" stop-color="#cdb994"/></linearGradient>
+            <radialGradient id="cGlow"><stop offset="0" stop-color="rgba(255,176,80,.34)"/><stop offset="1" stop-color="rgba(255,176,80,0)"/></radialGradient></defs>
+          <g class="cd-move" id="cGlowG"><circle cx="48" cy="-12" r="46" fill="url(#cGlow)"/></g>
+          <rect class="cd-wax" id="cBody" x="34" width="28" fill="url(#cWax)"/>
+          <g class="cd-move" id="cTop">
+            <ellipse cx="48" cy="0" rx="14" ry="3.2" fill="#f7ecd4"/>
+            <ellipse cx="48" cy=".4" rx="9" ry="1.8" fill="#efdfbf"/>
+            <path d="M34,0 L34,9 Q34,12 36.5,12 Q39,12 39,9 L39,1.5 Z M56.5,1.5 L56.5,6 Q56.5,8 58.2,8 Q60,8 60,6 L60,1 Z" fill="#f3e7cc"/>
+            <line x1="48" y1=".5" x2="48" y2="-5.5" stroke="#2a1f18" stroke-width="1.2" stroke-linecap="round"/>
+            <g id="cFlame"><ellipse cx="48" cy="-4.5" rx="2.2" ry="1.6" fill="#6a8cff" opacity=".55"/>
+              <path class="cd-flame" id="cFlameOuter" fill="#ffb347" d="M48,-23 C52,-16 54,-11 54,-8 A6,6 0 0 1 42,-8 C42,-11 44,-16 48,-23 Z"/>
+              <path class="cd-flame" fill="#fff3c4" d="M48,-15.5 C50,-12 51,-10 51,-8.5 A3,3 0 0 1 45,-8.5 C45,-10 46,-12 48,-15.5 Z"/></g>
+            <path id="cSmoke" d="M48,-6 C45,-11 51,-14 48,-19 C45,-24 50,-27 48,-31" fill="none" stroke="rgba(220,210,200,.3)" stroke-width="1" stroke-linecap="round"/>
+          </g>
+          <line id="cPace" x1="29" x2="35" stroke="#f6e6c8" stroke-width="1.4" stroke-linecap="round"/>
+          <ellipse cx="48" cy="134" rx="27" ry="5" fill="#3d2a1b"/><ellipse cx="48" cy="132.5" rx="23" ry="3.2" fill="#5a3d26"/>
+          <text class="cd-big" x="104" y="50"><tspan id="cN">--</tspan><tspan class="cd-pct">%</tspan></text>
+          <text class="cd-cap" x="105" y="61">SESSION WAX</text>
+          <text class="cd-it" x="104" y="76" id="cC"></text>
+          <text class="cd-cap" x="105" y="96">WEEK</text>
+          ${minis}
+          <rect x="104" y="124" width="77" height="1" fill="rgba(246,230,200,.2)"/>
+          <rect id="cWP" y="123" width="1.2" height="3.5" fill="#ffb347"/>
+          <text class="cd-it" x="104" y="139" id="cWT" style="font-style:normal"></text></svg>`;
+      },
+      render({ s, w }) {
+        // Wax stands from the dish (y 132) up to y 40 when full.
+        const f = (s?.leftPct ?? 0) / 100, top = 132 - Math.max(3, 92 * f), lit = f > 0;
+        $("cBody").setAttribute("y", top); $("cBody").setAttribute("height", 132 - top);
+        $("cTop").style.transform = $("cGlowG").style.transform = `translateY(${top}px)`;
+        show($("cFlame"), lit); show($("cGlowG"), lit); show($("cSmoke"), !lit);
+        $("cFlameOuter").setAttribute("fill", f < .2 ? "#ff8a3d" : "#ffb347");
+        show($("cPace"), !!s);
+        if (s) { const y = 132 - 92 * s.timePct / 100; $("cPace").setAttribute("y1", y); $("cPace").setAttribute("y2", y); }
+        // Week: each little candle is a seventh of the allowance; the one still burning gets the flame.
+        const units = 7 * (w?.leftPct ?? 0) / 100, burning = Math.ceil(units) - 1;
+        for (let i = 0; i < 7; i++) {
+          const g = $("cm" + i), h = 18 * Math.min(1, Math.max(0, units - i)), y = 124 - Math.max(1, h);
+          const [wax, wick, flame] = g.children;
+          wax.setAttribute("y", y); wax.setAttribute("height", 124 - y);
+          wick.setAttribute("y1", y); wick.setAttribute("y2", y - 2.5);
+          flame.style.translate = `0 ${y}px`;
+          show(flame, i === burning);
+          wax.style.opacity = h > 0 ? 1 : .35;
+        }
+        show($("cWP"), !!w);
+        if (w) $("cWP").setAttribute("x", 104 + 77 * w.timePct / 100 - .6);
+        txt($("cN"), pct(s)); txt($("cC"), s ? (lit ? `relit in ${hms(s.left)}` : `burnt out · relit in ${hms(s.left)}`) : "unlit");
+        txt($("cWT"), weekStr(w));
+      } },
+
+    { id: "enso", name: "Enso", legend: "Brush circle = session left · red dot = even pace · blossoms = week",
+      build(root) {
+        const flower = (x, y, r) => `<g class="en-flower">${[0, 72, 144, 216, 288].map((a) =>
+          `<ellipse cx="${x}" cy="${y - r * .58}" rx="${r * .42}" ry="${r * .62}" transform="rotate(${a} ${x} ${y})" fill="#f6bccb" stroke="#e58fa6" stroke-width=".3"/>`).join("")}
+          <circle cx="${x}" cy="${y}" r="${r * .26}" fill="#c9415f"/></g>`;
+        this.spots = [[181, 21, 4.6], [167, 29, 4.2], [154, 23, 3.8], [148, 39, 4.4], [135, 47, 4], [124, 60, 3.6], [160, 47, 3.4]];
+        root.innerHTML = `<svg width="196" height="154" class="en">
+          <defs><filter id="enBrush" x="-10%" y="-10%" width="120%" height="120%">
+            <feTurbulence type="fractalNoise" baseFrequency=".9" numOctaves="2" seed="3"/>
+            <feDisplacementMap in="SourceGraphic" scale="1.8"/></filter></defs>
+          <path d="M194,14 Q170,22 152,33 Q138,42 128,55 Q123,62 120,70" fill="none" stroke="#2b2118" stroke-width="2.3" stroke-linecap="round" filter="url(#enBrush)"/>
+          <path d="M160,28 Q156,22 150,20 M146,39 Q154,44 163,46" fill="none" stroke="#2b2118" stroke-width="1.1" stroke-linecap="round"/>
+          ${this.spots.map(([x, y, r], i) => `<g id="enF${i}">${flower(x, y, r)}</g><circle id="enB${i}" cx="${x}" cy="${y}" r="1.3" fill="#6b4a3a"/>`).join("")}
+          <path id="enso" fill="#1b1b1b" opacity=".9" filter="url(#enBrush)"/>
+          <circle id="enP" r="2" fill="#c8382d"/>
+          <text class="en-big" x="64" y="82" text-anchor="middle"><tspan id="enN">--</tspan><tspan class="en-pct">%</tspan></text>
+          <text class="en-sm" x="64" y="96" text-anchor="middle" id="enC"></text>
+          <text x="124" y="100" style="font-size:9px">週</text>
+          <text x="136" y="100" style="font-size:11px" id="enW">--</text>
+          <text class="en-sm" x="124" y="112" id="enWC"></text>
+          <rect x="167" y="118" width="16" height="16" rx="2" fill="#c8382d" opacity=".92"/>
+          <text x="175" y="130" text-anchor="middle" style="font-size:11px;fill:#f7f1e6">残</text></svg>`;
+      },
+      // A brush stroke: lands thick, tapers out, with a little wobble. Gap left at the end like a real enso.
+      ensoPath(cx, cy, r, p) {
+        if (p < .5) return "";
+        const start = -100, sweep = 3.42 * p, n = Math.max(8, Math.ceil(sweep / 3)), outer = [], inner = [];
+        for (let i = 0; i <= n; i++) {
+          const t = i / n, a = start + sweep * t;
+          const wdt = 1.4 + 6.5 * Math.pow(1 - t, .6) * (.85 + .15 * Math.sin(t * 9));
+          const rr = r + 1.2 * Math.sin(a * .07 + 1.3);
+          outer.push(polar(cx, cy, rr + wdt / 2, a)); inner.push(polar(cx, cy, rr - wdt / 2, a));
+        }
+        const pts = [...outer, ...inner.reverse()].map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`);
+        return `M${pts.join(" L")} Z`;
+      },
+      render({ s, w }) {
+        const left = Math.round((s?.leftPct ?? 0) * 2) / 2;
+        if (this.drawn !== left) { this.drawn = left; $("enso").setAttribute("d", this.ensoPath(64, 76, 48, left)); }
+        show($("enP"), !!s);
+        if (s) { const [x, y] = polar(64, 76, 48, -100 + 3.42 * s.timePct); $("enP").setAttribute("cx", x); $("enP").setAttribute("cy", y); }
+        // Week: one blossom per seventh still left; spent ones are back to buds.
+        const units = 7 * (w?.leftPct ?? 0) / 100;
+        this.spots.forEach((_, i) => {
+          const f = Math.min(1, Math.max(0, units - i));
+          $("enF" + i).style.opacity = f > 0 ? .35 + .65 * f : 0;
+          show($("enB" + i), f === 0);
+        });
+        txt($("enN"), pct(s)); txt($("enC"), s ? `残り ${hms(s.left)}` : "—");
+        txt($("enW"), w ? `${Math.round(w.leftPct)}%` : "--"); txt($("enWC"), w ? `${dur(w.left)} まで` : "");
+      } },
+
+    { id: "mecha", name: "Mecha", legend: "Countdown = until the session resets · top bar = session power, bottom = week · white ticks = even pace",
+      build(root) {
+        // Seven-segment digits: segments a b c d e f g as bevelled bars.
+        const T = 3.2, G = 1, W = 13, H = 28;
+        const hs = (x, y, l) => `${x},${y} ${x + T / 2},${y - T / 2} ${x + l - T / 2},${y - T / 2} ${x + l},${y} ${x + l - T / 2},${y + T / 2} ${x + T / 2},${y + T / 2}`;
+        const vs = (x, y, l) => `${x},${y} ${x + T / 2},${y + T / 2} ${x + T / 2},${y + l - T / 2} ${x},${y + l} ${x - T / 2},${y + l - T / 2} ${x - T / 2},${y + T / 2}`;
+        const digit = (ox, oy) => [hs(ox + G, oy, W - 2 * G), vs(ox + W, oy + G, H / 2 - 2 * G), vs(ox + W, oy + H / 2 + G, H / 2 - 2 * G),
+          hs(ox + G, oy + H, W - 2 * G), vs(ox, oy + H / 2 + G, H / 2 - 2 * G), vs(ox, oy + G, H / 2 - 2 * G), hs(ox + G, oy + H / 2, W - 2 * G)];
+        const xs = [26, 47, 76, 97, 126, 147];
+        let segs = "";
+        xs.forEach((x, d) => digit(x, 34).forEach((pts, k) => { segs += `<polygon id="mg${d}${k}" points="${pts}"/>`; }));
+        const colon = (x) => `<rect class="mc-on" x="${x}" y="41" width="3" height="3"/><rect class="mc-on" x="${x}" y="54" width="3" height="3"/>`;
+        const bar = (id, y, h) => Array.from({ length: 20 }, (_, i) =>
+          `<rect id="${id}${i}" x="${18 + i * 8}" y="${y}" width="6.7" height="${h}"/>`).join("");
+        root.innerHTML = `<svg width="196" height="154" class="mc">
+          <defs><pattern id="mcHex" width="12" height="10.4" patternUnits="userSpaceOnUse">
+            <path d="M3,0 L9,0 L12,5.2 L9,10.4 L3,10.4 L0,5.2 Z" fill="none" stroke="rgba(255,140,26,.07)" stroke-width=".6"/></pattern></defs>
+          <rect width="196" height="154" fill="url(#mcHex)"/>
+          <text x="16" y="23" style="font-size:10px">活動限界まで</text>
+          <rect x="116" y="14" width="56" height="11" fill="none" stroke="#ff8c1a" stroke-width=".8"/>
+          <text class="mc-en" x="144" y="21.6" text-anchor="middle">INTERNAL</text>
+          <g transform="skewX(-7) translate(5 0)">${segs}${colon(66)}${colon(116)}</g>
+          <path d="M16,74 H180" stroke="#ff8c1a" stroke-width=".6" opacity=".6"/>
+          <text class="mc-en" x="18" y="86">電源 · SESSION</text><text class="mc-en" x="178" y="86" text-anchor="end" id="mcS"></text>
+          ${bar("mbS", 89, 8)}<rect id="mpS" y="86.5" width="1.4" height="13" fill="#fff"/>
+          <text class="mc-en" x="18" y="111">週間 · WEEK</text><text class="mc-en" x="178" y="111" text-anchor="end" id="mcW"></text>
+          ${bar("mbW", 114, 4)}<rect id="mpW" y="112" width="1.4" height="8" fill="#fff"/>
+          <text class="mc-en" x="18" y="136" id="mcMode"></text>
+          <text x="178" y="137" text-anchor="end" style="font-size:9px" id="mcWarn" class="mc-blink">警告</text></svg>`;
+      },
+      DIGITS: ["abcdef", "bc", "abdeg", "abcdg", "bcfg", "acdfg", "acdefg", "abc", "abcdefg", "abcdfg"],
+      render({ s, w }) {
+        const low = !!s && s.leftPct < 20, on = low ? "#ff3030" : "#ff8c1a", off = low ? "rgba(255,48,48,.07)" : "rgba(255,140,26,.06)";
+        $("sk-mecha").firstChild.classList.toggle("low", low);
+        const sec = s ? Math.max(0, Math.floor(s.left / 1000)) : null;
+        const str = sec === null ? null : [Math.floor(sec / 3600), Math.floor(sec % 3600 / 60), sec % 60].map((n) => String(n).padStart(2, "0")).join("");
+        for (let d = 0; d < 6; d++) for (let k = 0; k < 7; k++) {
+          const lit = str ? this.DIGITS[+str[d]].includes("abcdefg"[k]) : k === 6, c = lit ? on : off, seg = $(`mg${d}${k}`);
+          if (seg.dataset.c !== c) { seg.dataset.c = c; seg.setAttribute("fill", c); }
+        }
+        for (const [k, p] of [["S", s], ["W", w]]) {
+          const n = p ? Math.round(p.leftPct / 5) : 0;
+          for (let i = 0; i < 20; i++) {
+            const c = i < n ? on : off, b = $(`mb${k}${i}`);
+            if (b.dataset.c !== c) { b.dataset.c = c; b.setAttribute("fill", c); }
+          }
+          show($("mp" + k), !!p);
+          if (p) $("mp" + k).setAttribute("x", 18 + 160 * p.timePct / 100 - .7);
+        }
+        txt($("mcS"), s ? `${Math.round(s.leftPct)}%` : "--"); txt($("mcW"), weekStr(w));
+        txt($("mcMode"), !s ? "MODE: STANDBY" : s.leftPct <= 0 ? "MODE: 活動停止 · HALTED" : low ? "MODE: EMERGENCY" : "MODE: 正常 · NORMAL");
+        show($("mcWarn"), low);
+      } },
+  ];
+
+  // Build every skin up front (the classic gauge measures its text, so it must be visible while building).
+  for (const sk of SKINS) sk.build($("sk-" + sk.id));
+  let skin = 0;
+  for (const [i, sk] of SKINS.entries()) {
+    const dot = document.createElement("i");
+    dot.title = sk.name;
+    dot.onclick = () => setSkin(i, i > skin ? 1 : -1);
+    $("pager").appendChild(dot);
+  }
+  function setSkin(i, dir) {
+    i = (i + SKINS.length) % SKINS.length;
+    $("sk-" + SKINS[skin].id).classList.remove("on");
+    skin = i;
+    $("stage").style.setProperty("--dx", `${dir * 20}px`);
+    $("sk-" + SKINS[i].id).classList.add("on");
+    $("card").dataset.skin = SKINS[i].id;
+    [...$("pager").children].forEach((d, j) => d.classList.toggle("on", j === i));
+    if (dir) {
+      const t = $("toast");
+      t.textContent = SKINS[i].name;
+      t.classList.remove("show"); void t.offsetWidth; t.classList.add("show");
+    }
+    try { localStorage.setItem(KEY + "skin", SKINS[i].id); } catch {}
+    render();
+  }
+  {
+    let saved = null;
+    try { saved = localStorage.getItem(KEY + "skin"); } catch {}
+    setSkin(Math.max(0, SKINS.findIndex((sk) => sk.id === saved)), 0);
+  }
+  $("prev").onclick = () => setSkin(skin - 1, -1);
+  $("next").onclick = () => setSkin(skin + 1, 1);
+
+  // Two-finger swipe (or scroll wheel): one skin per gesture; wait for the momentum to die down before the next.
+  {
+    let acc = 0, locked = false, quiet = null;
+    $("card").addEventListener("wheel", (e) => {
+      e.preventDefault();
+      clearTimeout(quiet);
+      quiet = setTimeout(() => { acc = 0; locked = false; }, 220);
+      if (locked) return;
+      acc += Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (Math.abs(acc) > 30) { locked = true; setSkin(skin + Math.sign(acc), Math.sign(acc)); }
+    }, { passive: false });
+  }
+  // Drag the window from anywhere on the card except the controls.
+  $("card").addEventListener("pointerdown", (e) => {
+    if (e.button !== 0 || e.target.closest("button, input, .pager")) return;
+    const card = $("card"), x0 = e.screenX, y0 = e.screenY;
+    card.setPointerCapture(e.pointerId);
+    window.clock.dragStart();
+    const move = (ev) => window.clock.dragMove(ev.screenX - x0, ev.screenY - y0);
+    const up = () => { card.removeEventListener("pointermove", move); card.removeEventListener("pointerup", up); };
+    card.addEventListener("pointermove", move);
+    card.addEventListener("pointerup", up);
+  });
+
+  function ago(ms) { const m = Math.floor(ms / 60e3); return m < 1 ? "just now" : m < 60 ? `${m}m ago` : `${Math.floor(m / 60)}h ${m % 60}m ago`; }
+  // Status lives in a small dot; details on hover.
+  function renderStatus() {
+    if (!st) return;
+    const next = Math.max(0, st.nextAt - Date.now()), retry = next < 60e3 ? `${Math.ceil(next / 1000)}s` : `${Math.ceil(next / 60e3)}m`;
+    const dot = $("dot");
+    dot.classList.toggle("warn", !!st.error);
+    dot.title = st.error
+      ? `${st.error} · retry in ${retry}` + (st.fetchedAt ? ` · data ${ago(Date.now() - st.fetchedAt)}` : "")
+      : st.fetchedAt ? `${NAME}${st.data?.plan ? " · " + st.data.plan : ""} · Updated ${ago(Date.now() - st.fetchedAt)}` : "Loading…";
+  }
+  setInterval(() => { render(); renderStatus(); }, 1000);
+
+  window.clock.onUsage((u) => {
+    st = u;
+    if (u.data) data = u.data;
+    render(); renderStatus();
+  });
+  // Ring colours: picked with the swatches, remembered between launches.
+  for (const k of ["s", "w"]) {
+    const input = $("pick" + k.toUpperCase()), root = document.documentElement;
+    let saved = null;
+    try { saved = localStorage.getItem(KEY + "color-" + k); } catch {}
+    if (saved) root.style.setProperty("--" + k, saved);
+    input.value = getComputedStyle(root).getPropertyValue("--" + k).trim();
+    input.oninput = () => {
+      root.style.setProperty("--" + k, input.value);
+      try { localStorage.setItem(KEY + "color-" + k, input.value); } catch {}
+    };
+  }
+  $("r").onclick = () => window.clock.refresh();
+  $("m").onclick = () => window.clock.menu();
+  document.addEventListener("contextmenu", (e) => { e.preventDefault(); window.clock.menu(); });
+  window.clock.ready();
+  $("q").onclick = () => window.clock.quit();
+</script>
+</body>
+</html>

@@ -1,8 +1,14 @@
 {
-  "name": "claude-clock",
-  "version": "1.0.0",
-  "description": "Floating widget showing remaining Claude Code usage",
+  "name": "usage-clock",
+  "version": "2.0.0",
+  "description": "Floating widget showing remaining Claude Code, Codex and Antigravity usage",
+  "license": "MIT",
   "main": "main.js",
-  "scripts": { "start": "electron ." },
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test",
+    "test:ui": "electron scripts/smoke.cjs",
+    "check-usage": "node scripts/check-usage.js"
+  },
   "devDependencies": { "electron": "^38.0.0" }
 }
